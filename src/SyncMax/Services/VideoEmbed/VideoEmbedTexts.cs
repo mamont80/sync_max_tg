@@ -41,20 +41,28 @@ public static class VideoEmbedTexts
         VideoTaskStage.DownloadSource => Percent(progress.Percent) is { } percent ? $"⬇️ Скачивание ссылки… {percent}%" : "⬇️ Скачивание ссылки…",
         VideoTaskStage.Converting => "⚙️ Конвертация…",
         VideoTaskStage.ResultDownload => Percent(progress.Percent) is { } percent ? $"⬇️ Получение результата… {percent}%" : "⬇️ Получение результата…",
-        VideoTaskStage.Uploading => Percent(progress.Percent) is { } percent ? $"⬇️ 📤 Отправляется… {percent}%" : "⬇️ 📤 Отправляется…",
+        VideoTaskStage.Uploading => Percent(progress.Percent) is { } percent ? $"📤 Отправляется… {percent}%" : "📤 Отправляется…",
+        // Неизвестный этап (новый сервис против старого бота) — лучше нейтральная строка,
+        // чем исключение из switch посреди показа статуса.
+        _ => "⏳ Обработка…"
     };
 
     /// <summary>Первое состояние, показываемое сразу при постановке задачи.</summary>
     public const string QueuedLine = "⏳ В очереди…";
 
-    /// <summary>Строка вместо видео, если его не будет: с причиной, понятной без чтения логов.</summary>
-    public static string FailureLine(string? errorCode) =>
-        $"⚠️ Видео не загрузилось: {Reason(errorCode)}";
+    /// <summary>
+    /// Строка вместо видео, если его не будет: с причиной, понятной без чтения логов.
+    /// <paramref name="limits"/> — наши же ограничения (см. <see cref="VideoEmbedLimits"/>);
+    /// когда сервис отказал именно по ним, в чате называется конкретный предел, иначе
+    /// «слишком длинное» ничего не говорит о том, насколько именно.
+    /// </summary>
+    public static string FailureLine(string? errorCode, VideoEmbedLimits? limits = null) =>
+        $"⚠️ Видео не загрузилось: {Reason(errorCode, limits)}";
 
-    private static string Reason(string? errorCode) => errorCode switch
+    private static string Reason(string? errorCode, VideoEmbedLimits? limits) => errorCode switch
     {
-        "VIDEO_TOO_LONG" => "слишком длинное",
-        "FILE_TOO_LARGE" => "файл слишком большой",
+        "VIDEO_TOO_LONG" => limits is null ? "слишком длинное" : $"слишком длинное (лимит {limits.DurationText})",
+        "FILE_TOO_LARGE" => limits is null ? "файл слишком большой" : $"файл слишком большой (лимит {limits.SizeText})",
         "UNAVAILABLE" => "недоступно (приватное, удалено или с ограничениями)",
         "INVALID_URL" => "ссылка не распознана",
         "QUEUE_FULL" or "QUEUE_TIMEOUT" => "сервис загружен, попробуйте позже",

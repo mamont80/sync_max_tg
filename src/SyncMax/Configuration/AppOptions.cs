@@ -206,6 +206,17 @@ public sealed class VideoEmbedOptions
     /// <summary>Заголовок X-API-Key, если на сервисе задан API_KEY. Пусто — заголовок не отправляется.</summary>
     public string ApiKey { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Предельная длительность ролика в секундах. Лимиты живут здесь, а не на сервисе-загрузчике:
+    /// он их не хранит и берёт из запроса (см. <c>SyncVideoApi.CreateTaskAsync</c>), потому что
+    /// решает, что тащить в чат, именно бот. Ролик длиннее отбраковывается сервисом сразу после
+    /// чтения метаданных, не тратя сеть на скачивание.
+    /// </summary>
+    public int MaxDurationSeconds { get; set; } = 3600;
+
+    /// <summary>Предельный размер готового файла в байтах (по умолчанию 1 ГБ).</summary>
+    public long MaxFileSizeBytes { get; set; } = 1024L * 1024 * 1024;
+
     /// <summary>Пауза между опросами статуса задачи.</summary>
     public int PollIntervalSeconds { get; set; } = 3;
 

@@ -92,7 +92,8 @@ try
 
     // Опциональная функция «видео из ссылок»: скачивание YouTube/Shorts через внешний сервис
     // и публикация видео в оба чата связки (см. VideoEmbedRelayService).
-    builder.Services.AddHttpClient<VideoEmbedClient>();
+    builder.Services.AddHttpClient<SyncVideoApi>();
+    builder.Services.AddSingleton<VideoEmbedDownloader>();
     builder.Services.AddSingleton<VideoEmbedRelayService>();
 
     // --- Мини-приложение: проверка данных запуска + логика экранов ---

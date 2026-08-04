@@ -8,7 +8,8 @@ namespace SyncMax.Services.VideoEmbed;
 /// <summary>
 /// Опциональное дополнение к обычной пересылке (см. <see cref="MessageRelayService"/>): если в
 /// сообщении есть ссылка на YouTube-видео/Shorts, скачивает само видео через внешний сервис
-/// (<see cref="VideoEmbedClient"/>) и публикует его в оба чата связки — и в тот, откуда пришло
+/// (<see cref="VideoEmbedDownloader"/> поверх <see cref="SyncVideoApi"/>) и публикует его
+/// в оба чата связки — и в тот, откуда пришло
 /// сообщение, и в связанный, — чтобы по обе стороны видео можно было посмотреть не переходя
 /// по ссылке.
 ///
@@ -35,16 +36,16 @@ namespace SyncMax.Services.VideoEmbed;
 /// </summary>
 public sealed class VideoEmbedRelayService
 {
-    private readonly VideoEmbedClient _client;
+    private readonly VideoEmbedDownloader _downloader;
     private readonly IReadOnlyDictionary<MessengerType, IMessengerApiClient> _clients;
     private readonly CancellationToken _appStopping;
     private readonly ILogger<VideoEmbedRelayService> _logger;
 
     public VideoEmbedRelayService(
-        VideoEmbedClient client, IEnumerable<IMessengerApiClient> clients,
+        VideoEmbedDownloader downloader, IEnumerable<IMessengerApiClient> clients,
         IHostApplicationLifetime lifetime, ILogger<VideoEmbedRelayService> logger)
     {
-        _client = client;
+        _downloader = downloader;
         _clients = clients.ToDictionary(c => c.Messenger);
         _appStopping = lifetime.ApplicationStopping;
         _logger = logger;
@@ -60,12 +61,15 @@ public sealed class VideoEmbedRelayService
     public void TryRelayInBackground(
         ChatLink link, MessengerType source, string sourceChatId, string? senderName, FormattedText originalCaption)
     {
-        if (!link.VideoEmbedEnabled || !_client.IsConfigured)
+        if (!link.VideoEmbedEnabled || !_downloader.IsConfigured)
             return;
 
         var url = YouTubeLinkExtractor.TryFind(originalCaption);
         if (url is null)
             return;
+
+        _logger.LogInformation("Видео-функция: в сообщении из {Messenger}:{ChatId} найдена ссылка {Url} — беру в работу (связка {LinkId}).",
+            source, sourceChatId, url, link.Id);
 
         _ = Task.Run(() => RunAsync(link, source, sourceChatId, senderName, url, _appStopping), CancellationToken.None);
     }
@@ -81,17 +85,27 @@ public sealed class VideoEmbedRelayService
             board = await VideoEmbedStatusBoard.PostAsync(
                 Targets(link, source, sourceChatId), caption, VideoEmbedTexts.QueuedLine, _logger, ct);
 
-            var result = await _client.TryDownloadAsync(
+            var result = await _downloader.DownloadAsync(
                 url, (progress, token) => board.ShowAsync(VideoEmbedTexts.StatusLine(progress), token), ct);
 
             if (result.FilePath is not { } path)
             {
-                await board.FailAsync(result.ErrorCode, ct);
-                _logger.LogWarning("Видео-функция: видео по ссылке {Url} не получено ({Code}).", url, result.ErrorCode);
+                // Отказ по нашим же лимитам (VIDEO_TOO_LONG/FILE_TOO_LARGE) — обычный, ожидаемый
+                // исход, а не поломка: пользователю в чате называется конкретный предел.
+                await board.FailAsync(VideoEmbedTexts.FailureLine(result.ErrorCode, _downloader.Limits), ct);
+                _logger.LogWarning("Видео-функция: видео по ссылке {Url} не получено ({Code}); лимиты: {Duration} с / {Bytes} байт.",
+                    url, result.ErrorCode, _downloader.Limits.MaxDurationSeconds, _downloader.Limits.MaxFileSizeBytes);
                 return;
             }
 
             filePath = path;
+
+            // Последний этап — заливка файла в оба мессенджера; она тоже занимает секунды,
+            // и пользователь должен видеть, что это уже не «скачивание», а отправка.
+            await board.ShowAsync(
+                VideoEmbedTexts.StatusLine(new VideoTaskProgress(VideoTaskStage.Uploading, null)), force: true, ct);
+            _logger.LogInformation("Видео-функция: отправляю видео по ссылке {Url} в чаты связки {LinkId}.", url, link.Id);
+
             var delivered = await board.PublishAsync(new MediaAttachment { Kind = MediaKind.Video, FilePath = path }, ct);
 
             if (delivered)
@@ -107,7 +121,7 @@ public sealed class VideoEmbedRelayService
 
             // Статусное сообщение уже висит в чатах — оставлять его с «скачивается…» нельзя.
             if (board is not null)
-                await board.FailAsync(VideoEmbedErrors.ServiceError, CancellationToken.None);
+                await board.FailAsync(VideoEmbedTexts.FailureLine(VideoEmbedErrors.ServiceError), CancellationToken.None);
         }
         finally
         {
