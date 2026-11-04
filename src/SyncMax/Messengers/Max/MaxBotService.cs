@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using SyncMax.Configuration;
 using SyncMax.Models;
 using SyncMax.Services;
+using SyncMax.Services.VideoEmbed;
 
 namespace SyncMax.Messengers.Max;
 
@@ -21,20 +22,22 @@ public sealed class MaxBotService : BackgroundService
     private readonly ChatLinkingService _chatLinking;
     private readonly SystemCommandService _systemCommands;
     private readonly MessageRelayService _relay;
+    private readonly VideoEmbedRelayService _videoEmbed;
     private readonly MaxOptions _options;
     private readonly ILogger<MaxBotService> _logger;
     private string _botId = string.Empty;
 
     public MaxBotService(
         MaxApiClient client, LinkingService linking, ChatLinkingService chatLinking,
-        SystemCommandService systemCommands, MessageRelayService relay, IOptions<MaxOptions> options,
-        ILogger<MaxBotService> logger)
+        SystemCommandService systemCommands, MessageRelayService relay, VideoEmbedRelayService videoEmbed,
+        IOptions<MaxOptions> options, ILogger<MaxBotService> logger)
     {
         _client = client;
         _linking = linking;
         _chatLinking = chatLinking;
         _systemCommands = systemCommands;
         _relay = relay;
+        _videoEmbed = videoEmbed;
         _options = options.Value;
         _logger = logger;
     }
@@ -62,7 +65,18 @@ public sealed class MaxBotService : BackgroundService
             await _client.SubscribeWebhookAsync(subscribeUrl, ct);
             _logger.LogInformation("MAX-бот запущен в режиме webhook ({Url}).", _options.Webhook.Url);
 
-            try { await Task.Delay(Timeout.Infinite, ct); }
+            // MAX может снять подписку сам, и тогда сообщения просто перестают приходить, не
+            // оставляя в нашем журнале ни одной ошибки. Поэтому периодически сверяем список
+            // подписок и при пропаже подписываемся заново.
+            var interval = TimeSpan.FromMinutes(Math.Max(1, _options.WebhookCheckMinutes));
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    await Task.Delay(interval, ct);
+                    await EnsureSubscribedAsync(subscribeUrl, ct);
+                }
+            }
             catch (OperationCanceledException) { }
             return;
         }
@@ -89,6 +103,26 @@ public sealed class MaxBotService : BackgroundService
                 _logger.LogError(ex, "MAX: ошибка опроса, повтор через 3 c.");
                 await Task.Delay(TimeSpan.FromSeconds(3), ct);
             }
+        }
+    }
+
+    /// <summary>Проверяет, что подписка на webhook жива, и восстанавливает её, если нет (или не удалось проверить).</summary>
+    private async Task EnsureSubscribedAsync(string subscribeUrl, CancellationToken ct)
+    {
+        try
+        {
+            var subscribed = await _client.IsWebhookSubscribedAsync(subscribeUrl, ct);
+            if (subscribed == true)
+                return;
+
+            _logger.LogWarning(subscribed == false
+                ? "MAX: подписка на webhook пропала — подписываюсь заново."
+                : "MAX: не удалось проверить подписку на webhook — подписываюсь заново на всякий случай.");
+            await _client.SubscribeWebhookAsync(subscribeUrl, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "MAX: не удалось восстановить подписку на webhook, повтор на следующей проверке.");
         }
     }
 
@@ -165,9 +199,19 @@ public sealed class MaxBotService : BackgroundService
         //Это сообщение лично боту
         if (message.Recipient?.ChatType is null or ChatKindExtensions.DialogCode)
         {
-            if (message.Body?.Text is not { } text)
+            if (message.Body?.Text is { } command
+                && await _systemCommands.TryHandleAsync(MessengerType.Max, userId2, command, ct))
                 return;
-            if (await _systemCommands.TryHandleAsync(MessengerType.Max, userId2, text, ct))
+
+            // Ссылка на YouTube, присланная боту напрямую: видео подставляется в этот же диалог
+            // ровно так же, как в связанных чатах (см. VideoEmbedRelayService). Отправка идёт по
+            // chat_id диалога, а не по user_id: SendChatMessageAsync и правки работают только с
+            // chat_id, а без него (в апдейте его может не быть) подставлять видео некуда.
+            // Ссылку могли и переслать: у репоста своё тело пустое, содержимое — в link.message.
+            if (TryHandleDirectVideoLink(message))
+                return;
+
+            if (message.Body?.Text is not { } text)
                 return;
 
             await _linking.HandleAsync(MessengerType.Max, userId2, message.Sender.Name, text, ct);
@@ -260,6 +304,23 @@ public sealed class MaxBotService : BackgroundService
             ReplyToSourceMessageId = replyToMid,
             Forward = forwarded is null ? null : new ForwardOrigin()
         };
+    }
+
+    /// <summary>
+    /// Отдаёт видео-функции текст личного сообщения. true — ссылка найдена и взята в работу,
+    /// разбирать сообщение дальше не нужно. Содержимое берётся так же, как при пересылке:
+    /// у репоста собственное тело пустое, а текст и разметка лежат в <c>link.message</c>.
+    /// </summary>
+    private bool TryHandleDirectVideoLink(MaxMessage message)
+    {
+        if (message.Recipient?.ChatId is not { } dialogChatId)
+            return false;
+
+        var forwarded = message.Link is { Type: "forward" } ? message.Link.Message : null;
+        var content = forwarded is not null && IsEmptyBody(message.Body) ? forwarded : message.Body;
+
+        return _videoEmbed.TryHandleDirectInBackground(
+            MessengerType.Max, dialogChatId.ToString(), MaxFormatting.ToFormattedText(content));
     }
 
     /// <summary>Тело без собственного содержимого — ни текста, ни вложений.</summary>

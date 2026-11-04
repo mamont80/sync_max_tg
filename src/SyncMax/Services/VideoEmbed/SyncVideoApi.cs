@@ -4,8 +4,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
-using SyncMax.Configuration;
 
 namespace SyncMax.Services.VideoEmbed;
 
@@ -31,15 +29,19 @@ public sealed class SyncVideoApi
     private readonly HttpClient _http;
     private readonly ILogger<SyncVideoApi> _logger;
 
-    public SyncVideoApi(HttpClient http, IOptions<VideoEmbedOptions> options, ILogger<SyncVideoApi> logger)
+    /// <summary>
+    /// Клиент одного экземпляра сервиса. Экземпляров может быть несколько (основной и запасной,
+    /// см. <see cref="VideoEmbedDownloader"/>), поэтому адрес и ключ передаются явно, а не
+    /// берутся из настроек, и класс не регистрируется в DI.
+    /// </summary>
+    public SyncVideoApi(HttpClient http, string baseUrl, string apiKey, ILogger<SyncVideoApi> logger)
     {
-        var config = options.Value;
         _logger = logger;
 
-        if (!string.IsNullOrWhiteSpace(config.BaseUrl))
-            http.BaseAddress = new Uri(config.BaseUrl);
-        if (!string.IsNullOrWhiteSpace(config.ApiKey))
-            http.DefaultRequestHeaders.Add("X-API-Key", config.ApiKey);
+        if (!string.IsNullOrWhiteSpace(baseUrl))
+            http.BaseAddress = new Uri(baseUrl);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            http.DefaultRequestHeaders.Add("X-API-Key", apiKey);
 
         _http = http;
     }

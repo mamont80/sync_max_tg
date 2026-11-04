@@ -29,6 +29,23 @@ public static class VideoEmbedTexts
         };
     }
 
+    /// <summary>
+    /// Подпись для личного чата с ботом: ссылку прислал сам собеседник и сам же её и увидит,
+    /// поэтому ни автора, ни стороны-источника в шапке нет — в диалоге они не несут смысла.
+    /// Всё остальное (ссылка, строка состояния, замена сообщения готовым видео) — как в
+    /// связанных чатах.
+    /// </summary>
+    public static FormattedText DirectCaption(string url)
+    {
+        const string header = "🎬 Видео по ссылке";
+
+        return new FormattedText
+        {
+            Text = $"{header}\n{url}",
+            Spans = [new TextSpan { Kind = TextSpanKind.Link, Offset = header.Length + 1, Length = url.Length, Url = url }]
+        };
+    }
+
     /// <summary>Подпись со строкой состояния под ней; разметка ссылки не сдвигается — она левее.</summary>
     public static FormattedText WithStatus(FormattedText caption, string statusLine) =>
         caption.WithSuffix($"\n{statusLine}");

@@ -17,21 +17,6 @@ const KIND_LABEL = { chat: 'группа', channel: 'канал' };
 
 const BYTE_UNITS = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
 
-/*
-  Названия месяцев заданы списком, а не через toLocaleDateString: интерфейс всё равно
-  только на русском, а полагаться на наличие русской локали в вебвью мессенджера нельзя —
-  где её нет, даты молча стали бы английскими.
-*/
-const MONTHS_GENITIVE = [
-    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
-];
-
-const MONTHS_NOMINATIVE = [
-    'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
-    'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'
-];
-
 /** Объём с единицей: 1536 -> «1,5 КБ». Дробная часть — только у мелких значений. */
 export function formatBytes(bytes) {
     let value = Number(bytes) || 0;
@@ -49,20 +34,6 @@ export function formatBytes(bytes) {
 /** Число с разделением разрядов неразрывным пробелом: 12345 -> «12 345». */
 export function formatCount(value) {
     return String(Number(value) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-}
-
-/** «2026-07-29» -> «29 июля» (или «29 июля 2025», если год не текущий). */
-export function formatDay(day) {
-    const [year, month, date] = day.split('-').map(Number);
-    const name = MONTHS_GENITIVE[month - 1] || day;
-    const suffix = year === new Date().getFullYear() ? '' : ` ${year}`;
-    return `${date} ${name}${suffix}`;
-}
-
-/** «2026-07» -> «июль 2026». */
-export function formatMonth(period) {
-    const [year, month] = period.split('-').map(Number);
-    return `${MONTHS_NOMINATIVE[month - 1] || period} ${year}`;
 }
 
 /** Правильная форма слова при числе: 1 сообщение, 2 сообщения, 5 сообщений. */

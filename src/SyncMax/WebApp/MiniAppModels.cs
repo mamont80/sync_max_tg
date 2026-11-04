@@ -67,46 +67,70 @@ public sealed record UpdateChatLinkRequest
 }
 
 /// <summary>
-/// Экран статистики целиком — одним ответом. Три отдельных запроса ради одного экрана
-/// на мобильном интернете дороже, чем этот ответ целиком: данных здесь единицы килобайт.
+/// Экран статистики за один период — одним ответом. Период выбирается на экране и приходит
+/// параметром запроса; данных здесь единицы килобайт, поэтому смена периода — это просто
+/// повторный запрос, а не подгрузка кусками.
 /// </summary>
 public sealed record StatsResponse
 {
     /// <summary>Аккаунты ещё не связаны — считать нечего, интерфейс зовёт связать.</summary>
     public required bool Linked { get; init; }
 
-    public required StatsTotalsResponse Total { get; init; }
+    /// <summary>Период, за который посчитан ответ: "day" | "month" | "year" | "all".</summary>
+    public required string Period { get; init; }
 
-    /// <summary>Последние сутки с активностью, свежие сверху.</summary>
-    public required IReadOnlyList<StatsPeriodResponse> Days { get; init; }
+    /// <summary>Что перенесено между чатами, по адресатам.</summary>
+    public required StatsRepostResponse Repost { get; init; }
 
-    /// <summary>Последние месяцы с активностью, свежие сверху.</summary>
-    public required IReadOnlyList<StatsPeriodResponse> Months { get; init; }
+    /// <summary>Что бот скачал к себе: вложения пересылки и ролики по ссылкам.</summary>
+    public required StatsDownloadsResponse Downloads { get; init; }
 
-    /// <summary>Итоги по связкам чатов за всё время.</summary>
+    /// <summary>Итоги по связкам чатов за тот же период.</summary>
     public required IReadOnlyList<StatsLinkResponse> Links { get; init; }
 }
 
-/// <summary>Итог за всё время: сообщения, объём и из чего этот объём состоит.</summary>
-public sealed record StatsTotalsResponse
+/// <summary>
+/// Пересылка за период. Стороны названы по адресату: <see cref="ToMaxMessages"/> — то, что
+/// прилетело в MAX (то есть переносы из Telegram).
+/// </summary>
+public sealed record StatsRepostResponse
 {
     public required long Messages { get; init; }
 
     public required long Bytes { get; init; }
 
-    public required long MaxToTg { get; init; }
+    public required long ToMaxMessages { get; init; }
 
-    public required long TgToMax { get; init; }
+    public required long ToTgMessages { get; init; }
 
-    public required long TextBytes { get; init; }
+    public required long ToMaxBytes { get; init; }
+
+    public required long ToTgBytes { get; init; }
+}
+
+/// <summary>
+/// Скачанное за период. <see cref="Count"/>/<see cref="Bytes"/> — по всем источникам сразу;
+/// остальное — та же величина в разбивке по видам. Текст в общий счёт штук не входит (он не
+/// файл), но объём его показывается — он тоже прошёл через сеть.
+/// </summary>
+public sealed record StatsDownloadsResponse
+{
+    public required long Count { get; init; }
+
+    public required long Bytes { get; init; }
+
+    public required long VideoCount { get; init; }
+
+    public required long VideoBytes { get; init; }
 
     public required long PhotoCount { get; init; }
 
     public required long PhotoBytes { get; init; }
 
-    public required long VideoCount { get; init; }
+    /// <summary>Ролики, скачанные функцией «видео из ссылок».</summary>
+    public required long YoutubeCount { get; init; }
 
-    public required long VideoBytes { get; init; }
+    public required long YoutubeBytes { get; init; }
 
     public required long AudioCount { get; init; }
 
@@ -115,20 +139,11 @@ public sealed record StatsTotalsResponse
     public required long FileCount { get; init; }
 
     public required long FileBytes { get; init; }
-}
 
-/// <summary>Строка периода: "2026-07-29" для суток, "2026-07" для месяца.</summary>
-public sealed record StatsPeriodResponse
-{
-    public required string Period { get; init; }
+    /// <summary>Сообщений с текстом и их суммарный объём в UTF-8.</summary>
+    public required long TextCount { get; init; }
 
-    public required long Messages { get; init; }
-
-    public required long Bytes { get; init; }
-
-    public required long MaxToTg { get; init; }
-
-    public required long TgToMax { get; init; }
+    public required long TextBytes { get; init; }
 }
 
 /// <summary>Итог по связке чатов. У удалённой связки названия нет — см. <see cref="Deleted"/>.</summary>

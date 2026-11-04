@@ -59,7 +59,9 @@ export const api = {
     profile: () => request('GET', '/me'),
     refreshLinkCode: () => request('POST', '/link-code'),
     unlink: () => request('POST', '/unlink'),
-    stats: () => request('GET', '/stats'),
+    // period: 'day' | 'month' | 'year' | 'all' — экран статистики перезапрашивает данные
+    // при смене периода: считает их SQL, а не браузер, и ответ всё равно единицы килобайт.
+    stats: (period) => request('GET', `/stats?period=${encodeURIComponent(period)}`),
     chatLinks: () => request('GET', '/chat-links'),
     updateChatLink: (id, patch) => request('PATCH', `/chat-links/${id}`, patch),
     deleteChatLink: (id) => request('DELETE', `/chat-links/${id}`)

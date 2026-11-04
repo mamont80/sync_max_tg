@@ -104,12 +104,12 @@ public sealed class MiniAppService
     /// Аккаунта нет (мессенджеры не связаны) — возвращаем пустой ответ с <c>Linked = false</c>:
     /// статистика ведётся по паре, а её ещё не существует.
     /// </summary>
-    public async Task<StatsResponse> GetStatsAsync(MiniAppUser caller, CancellationToken ct)
+    public async Task<StatsResponse> GetStatsAsync(MiniAppUser caller, StatsPeriod period, CancellationToken ct)
     {
         var user = await _users.GetAsync(caller.Messenger, caller.UserId, ct);
 
         if (user?.AccountId is not { } accountId)
-            return EmptyStats;
+            return EmptyStats(period);
 
         // Между фоновыми выгрузками показатели живут только в ОЗУ. Не выгрузив их здесь,
         // мы показали бы пустой экран тому, кто переслал сообщение минуту назад, — и он
@@ -117,32 +117,39 @@ public sealed class MiniAppService
         // чем пересылают сообщения, поэтому лишняя транзакция тут ничего не стоит.
         await _statsWriter.FlushAsync(ct);
 
-        var totals = await _stats.GetTotalsAsync(accountId, ct);
-        var days = await _stats.GetDailyAsync(accountId, DaysShown, ct);
-        var months = await _stats.GetMonthlyAsync(accountId, MonthsShown, ct);
-        var links = await _stats.GetByLinksAsync(accountId, ct);
+        var summary = await _stats.GetSummaryAsync(accountId, period, ct);
+        var links = await _stats.GetByLinksAsync(accountId, period, ct);
 
         return new StatsResponse
         {
             Linked = true,
-            Total = new StatsTotalsResponse
+            Period = period.ToCode(),
+            Repost = new StatsRepostResponse
             {
-                Messages = totals.Messages,
-                Bytes = totals.Bytes,
-                MaxToTg = totals.MaxToTg,
-                TgToMax = totals.TgToMax,
-                TextBytes = totals.TextBytes,
-                PhotoCount = totals.PhotoCount,
-                PhotoBytes = totals.PhotoBytes,
-                VideoCount = totals.VideoCount,
-                VideoBytes = totals.VideoBytes,
-                AudioCount = totals.AudioCount,
-                AudioBytes = totals.AudioBytes,
-                FileCount = totals.FileCount,
-                FileBytes = totals.FileBytes
+                Messages = summary.Messages,
+                Bytes = summary.ToMaxBytes + summary.ToTgBytes,
+                ToMaxMessages = summary.ToMaxMessages,
+                ToTgMessages = summary.ToTgMessages,
+                ToMaxBytes = summary.ToMaxBytes,
+                ToTgBytes = summary.ToTgBytes
             },
-            Days = days.Select(ToResponse).ToList(),
-            Months = months.Select(ToResponse).ToList(),
+            Downloads = new StatsDownloadsResponse
+            {
+                Count = summary.DownloadedCount,
+                Bytes = summary.DownloadedBytes,
+                VideoCount = summary.VideoCount,
+                VideoBytes = summary.VideoBytes,
+                PhotoCount = summary.PhotoCount,
+                PhotoBytes = summary.PhotoBytes,
+                YoutubeCount = summary.YoutubeCount,
+                YoutubeBytes = summary.YoutubeBytes,
+                AudioCount = summary.AudioCount,
+                AudioBytes = summary.AudioBytes,
+                FileCount = summary.FileCount,
+                FileBytes = summary.FileBytes,
+                TextCount = summary.TextCount,
+                TextBytes = summary.TextBytes
+            },
             Links = links.Select(l => new StatsLinkResponse
             {
                 Id = l.ChatLinkId,
@@ -279,33 +286,23 @@ public sealed class MiniAppService
             : (counterpartUserId, caller.UserId);
     }
 
-    /// <summary>Сколько суток и месяцев показывает экран статистики.</summary>
-    private const int DaysShown = 30;
-
-    private const int MonthsShown = 12;
-
-    /// <summary>Ответ для не связанного аккаунта: нулевые итоги и пустые списки.</summary>
-    private static readonly StatsResponse EmptyStats = new()
+    /// <summary>Ответ для не связанного аккаунта: нули и пустые списки за запрошенный период.</summary>
+    private static StatsResponse EmptyStats(StatsPeriod period) => new()
     {
         Linked = false,
-        Total = new StatsTotalsResponse
+        Period = period.ToCode(),
+        Repost = new StatsRepostResponse
         {
-            Messages = 0, Bytes = 0, MaxToTg = 0, TgToMax = 0, TextBytes = 0,
-            PhotoCount = 0, PhotoBytes = 0, VideoCount = 0, VideoBytes = 0,
-            AudioCount = 0, AudioBytes = 0, FileCount = 0, FileBytes = 0
+            Messages = 0, Bytes = 0, ToMaxMessages = 0, ToTgMessages = 0, ToMaxBytes = 0, ToTgBytes = 0
         },
-        Days = [],
-        Months = [],
+        Downloads = new StatsDownloadsResponse
+        {
+            Count = 0, Bytes = 0,
+            VideoCount = 0, VideoBytes = 0, PhotoCount = 0, PhotoBytes = 0,
+            YoutubeCount = 0, YoutubeBytes = 0, AudioCount = 0, AudioBytes = 0,
+            FileCount = 0, FileBytes = 0, TextCount = 0, TextBytes = 0
+        },
         Links = []
-    };
-
-    private static StatsPeriodResponse ToResponse(RelayStatsPeriod period) => new()
-    {
-        Period = period.Period,
-        Messages = period.Messages,
-        Bytes = period.Bytes,
-        MaxToTg = period.MaxToTg,
-        TgToMax = period.TgToMax
     };
 
     private static ChatLinkResponse ToResponse(ChatLink link) => new()

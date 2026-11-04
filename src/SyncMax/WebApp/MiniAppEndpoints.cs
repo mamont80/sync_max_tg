@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using SyncMax.Models;
 using SyncMax.Services;
 
 namespace SyncMax.WebApp;
@@ -45,12 +46,20 @@ public static class MiniAppEndpoints
             return Results.NoContent();
         });
 
-        api.MapGet("/stats", async (HttpContext ctx, MiniAppAuth auth, MiniAppService service, CancellationToken ct) =>
+        api.MapGet("/stats", async (
+            HttpContext ctx, string? period, MiniAppAuth auth, MiniAppService service, CancellationToken ct) =>
         {
             if (auth.Authenticate(ctx.Request) is not { } caller)
                 return Unauthorized();
 
-            return Results.Ok(await service.GetStatsAsync(caller, ct));
+            // Период не указан — текущие сутки: экран открывают в первую очередь ради
+            // «что происходит сейчас», а остальные периоды выбираются переключателем.
+            if (period is null)
+                return Results.Ok(await service.GetStatsAsync(caller, StatsPeriod.Day, ct));
+
+            return StatsPeriodExtensions.FromCode(period) is { } parsed
+                ? Results.Ok(await service.GetStatsAsync(caller, parsed, ct))
+                : Results.BadRequest(new ErrorResponse("Неизвестный период статистики."));
         });
 
         api.MapGet("/chat-links", async (HttpContext ctx, MiniAppAuth auth, MiniAppService service, CancellationToken ct) =>

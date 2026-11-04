@@ -21,19 +21,46 @@ namespace SyncMax.Services.VideoEmbed;
 /// </summary>
 public sealed class VideoEmbedDownloader
 {
-    private readonly SyncVideoApi _api;
+    /// <summary>Имена именованных HttpClient (регистрация — в Program.cs).</summary>
+    public const string PrimaryClient = "sync_video_primary";
+    public const string FallbackClient = "sync_video_fallback";
+
+    private readonly IReadOnlyList<SyncVideoApi> _apis;
     private readonly VideoEmbedOptions _options;
     private readonly ILogger<VideoEmbedDownloader> _logger;
 
-    public VideoEmbedDownloader(SyncVideoApi api, IOptions<VideoEmbedOptions> options, ILogger<VideoEmbedDownloader> logger)
+    public VideoEmbedDownloader(
+        IHttpClientFactory httpFactory, ILoggerFactory loggerFactory,
+        IOptions<VideoEmbedOptions> options, ILogger<VideoEmbedDownloader> logger)
     {
-        _api = api;
         _options = options.Value;
         _logger = logger;
+
+        // Порядок важен: основной первым, запасной — только после его неудачи.
+        var apis = new List<SyncVideoApi>();
+        if (!string.IsNullOrWhiteSpace(_options.BaseUrl))
+            apis.Add(new SyncVideoApi(httpFactory.CreateClient(PrimaryClient),
+                _options.BaseUrl, _options.ApiKey, loggerFactory.CreateLogger<SyncVideoApi>()));
+        if (!string.IsNullOrWhiteSpace(_options.FallbackBaseUrl))
+            apis.Add(new SyncVideoApi(httpFactory.CreateClient(FallbackClient),
+                _options.FallbackBaseUrl,
+                string.IsNullOrWhiteSpace(_options.FallbackApiKey) ? _options.ApiKey : _options.FallbackApiKey,
+                loggerFactory.CreateLogger<SyncVideoApi>()));
+        _apis = apis;
     }
 
-    /// <summary>Сервис настроен — без адреса функция отключена целиком.</summary>
-    public bool IsConfigured => _api.IsConfigured;
+    /// <summary>Хоть один сервис настроен — без адресов функция отключена целиком.</summary>
+    public bool IsConfigured => _apis.Count > 0;
+
+    /// <summary>
+    /// Отказы, после которых имеет смысл пробовать другой экземпляр: сервис недоступен, завис или
+    /// не смог скачать (например, YouTube блокирует IP дата-центра, а домашний IP пускает).
+    /// Остальные коды — приговор самому ролику (слишком длинный, недоступен, плохая ссылка) и на
+    /// другой машине будут теми же.
+    /// </summary>
+    private static bool IsRetryableOnOtherService(string? code) => code is
+        VideoEmbedErrors.ServiceError or VideoEmbedErrors.Timeout
+        or "DOWNLOAD_FAILED" or "QUEUE_TIMEOUT" or "QUEUE_FULL" or "INTERNAL_ERROR";
 
     /// <summary>
     /// Лимиты, с которыми ставятся задачи. Нужны и снаружи: если сервис отказал по лимиту,
@@ -58,15 +85,35 @@ public sealed class VideoEmbedDownloader
             return VideoDownloadResult.Failed(VideoEmbedErrors.ServiceError);
         }
 
-        var created = await _api.CreateTaskAsync(url, Limits, ct);
+        VideoDownloadResult? result = null;
+        for (var i = 0; i < _apis.Count; i++)
+        {
+            var api = _apis[i];
+            result = await TryOnServiceAsync(api, url, onProgress, ct);
+            if (result.FilePath is not null || !IsRetryableOnOtherService(result.ErrorCode))
+                return result;
+
+            if (i + 1 < _apis.Count)
+                _logger.LogWarning(
+                    "Видео-функция: сервис {Service} не справился ({Code}) для {Url} — пробую запасной {Next}.",
+                    api.BaseAddress, result.ErrorCode, url, _apis[i + 1].BaseAddress);
+        }
+
+        return result!;
+    }
+
+    private async Task<VideoDownloadResult> TryOnServiceAsync(
+        SyncVideoApi api, string url, Func<VideoTaskProgress, CancellationToken, Task>? onProgress, CancellationToken ct)
+    {
+        var created = await api.CreateTaskAsync(url, Limits, ct);
         if (created.TaskId is not { } taskId)
             return VideoDownloadResult.Failed(created.ErrorCode ?? VideoEmbedErrors.ServiceError);
 
-        return await WaitAndFetchAsync(taskId, url, onProgress, ct);
+        return await WaitAndFetchAsync(api, taskId, url, onProgress, ct);
     }
 
     private async Task<VideoDownloadResult> WaitAndFetchAsync(
-        string taskId, string url, Func<VideoTaskProgress, CancellationToken, Task>? onProgress, CancellationToken ct)
+        SyncVideoApi api, string taskId, string url, Func<VideoTaskProgress, CancellationToken, Task>? onProgress, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow.AddSeconds(_options.MaxWaitSeconds);
         var pollInterval = TimeSpan.FromSeconds(Math.Max(1, _options.PollIntervalSeconds));
@@ -76,14 +123,14 @@ public sealed class VideoEmbedDownloader
         {
             await Task.Delay(pollInterval, ct);
 
-            var status = await _api.GetTaskAsync(taskId, ct);
+            var status = await api.GetTaskAsync(taskId, ct);
             if (status is null)
                 return VideoDownloadResult.Failed(VideoEmbedErrors.ServiceError);
 
             switch (status.Status)
             {
                 case "completed" when status.DownloadUrl is { Length: > 0 } downloadUrl:
-                    return await FetchResultAsync(taskId, downloadUrl, onProgress, ct);
+                    return await FetchResultAsync(api, taskId, downloadUrl, onProgress, ct);
 
                 // completed без downloadUrl — сервис противоречит сам себе; ждать нечего.
                 case "completed":
@@ -113,12 +160,12 @@ public sealed class VideoEmbedDownloader
     /// чужой машине, а не локальный файл, поэтому это полноценный отдельный этап.
     /// </summary>
     private async Task<VideoDownloadResult> FetchResultAsync(
-        string taskId, string downloadUrl, Func<VideoTaskProgress, CancellationToken, Task>? onProgress, CancellationToken ct)
+        SyncVideoApi api, string taskId, string downloadUrl, Func<VideoTaskProgress, CancellationToken, Task>? onProgress, CancellationToken ct)
     {
         _logger.LogInformation("Видео-функция: задача {TaskId} готова, забираю результат {Url}.", taskId, downloadUrl);
         await ReportAsync(onProgress, new VideoTaskProgress(VideoTaskStage.ResultDownload, null), ct);
 
-        var download = await _api.DownloadResultAsync(
+        var download = await api.DownloadResultAsync(
             downloadUrl,
             (percent, _, token) => ReportAsync(onProgress, new VideoTaskProgress(VideoTaskStage.ResultDownload, percent), token),
             ct);

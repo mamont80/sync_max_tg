@@ -605,6 +605,45 @@ public sealed class MaxApiClient : IMessengerApiClient
         }
     }
 
+    /// <summary>
+    /// Есть ли среди подписок бота <paramref name="url"/> (<c>GET /subscriptions</c>). null — выяснить
+    /// не удалось (сеть, не-200, нечитаемый ответ): вызывающий в этом случае подписывается заново,
+    /// потому что повторная подписка на тот же адрес безвредна. Нужно, потому что MAX может снять
+    /// подписку сам (например, после серии недоставленных запросов), а приложение раньше
+    /// подписывалось только при старте и после этого молча переставало получать сообщения.
+    /// </summary>
+    public async Task<bool?> IsWebhookSubscribedAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await _http.GetAsync($"{BaseUrl}/subscriptions", ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("MAX: GET /subscriptions вернул {Status}.", response.StatusCode);
+                return null;
+            }
+
+            using var doc = await System.Text.Json.JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (!doc.RootElement.TryGetProperty("subscriptions", out var list) ||
+                list.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return null;
+
+            foreach (var item in list.EnumerateArray())
+            {
+                if (item.TryGetProperty("url", out var u) &&
+                    string.Equals(u.GetString(), url, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "MAX: не удалось получить список подписок.");
+            return null;
+        }
+    }
+
     /// <summary>Отписывает ранее зарегистрированный webhook (используется при переключении обратно на long polling).</summary>
     public async Task UnsubscribeWebhookAsync(string url, CancellationToken ct)
     {

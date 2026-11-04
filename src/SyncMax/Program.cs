@@ -73,6 +73,7 @@ try
     builder.Services.AddSingleton<IMigration, M008_ChatLinkAccount>();
     builder.Services.AddSingleton<IMigration, M009_RelayStats>();
     builder.Services.AddSingleton<IMigration, M010_ChatLinkVideoEmbed>();
+    builder.Services.AddSingleton<IMigration, M011_StatsDownloads>();
     builder.Services.AddSingleton<MigrationRunner>();
 
     // --- Сервисы ---
@@ -92,7 +93,8 @@ try
 
     // Опциональная функция «видео из ссылок»: скачивание YouTube/Shorts через внешний сервис
     // и публикация видео в оба чата связки (см. VideoEmbedRelayService).
-    builder.Services.AddHttpClient<SyncVideoApi>();
+    builder.Services.AddHttpClient(VideoEmbedDownloader.PrimaryClient);
+    builder.Services.AddHttpClient(VideoEmbedDownloader.FallbackClient);
     builder.Services.AddSingleton<VideoEmbedDownloader>();
     builder.Services.AddSingleton<VideoEmbedRelayService>();
 

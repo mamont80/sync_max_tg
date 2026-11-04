@@ -81,6 +81,12 @@ public sealed class MaxOptions
 
     /// <summary>Свои настройки webhook MAX-бота — учитываются только при <see cref="Mode"/> == Webhook.</summary>
     public WebhookOptions Webhook { get; set; } = new() { Path = "/webhook/max" };
+
+    /// <summary>
+    /// Как часто (в минутах) сверять, что MAX не снял подписку на webhook, и подписываться заново.
+    /// Только для <see cref="Mode"/> == Webhook.
+    /// </summary>
+    public int WebhookCheckMinutes { get; set; } = 10;
 }
 
 public sealed class DatabaseOptions
@@ -205,6 +211,17 @@ public sealed class VideoEmbedOptions
 
     /// <summary>Заголовок X-API-Key, если на сервисе задан API_KEY. Пусто — заголовок не отправляется.</summary>
     public string ApiKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Запасной экземпляр сервиса-загрузчика (например, на другой машине). Основной — <see cref="BaseUrl"/>;
+    /// к запасному бот переходит, только если основной не справился по своей вине (недоступен, завис,
+    /// не смог скачать). Отказы по существу (ролик слишком длинный, видео недоступно, плохая ссылка)
+    /// не повторяются: на другой машине они были бы теми же. Пусто — запасного нет.
+    /// </summary>
+    public string FallbackBaseUrl { get; set; } = string.Empty;
+
+    /// <summary>X-API-Key запасного экземпляра. Пусто — берётся <see cref="ApiKey"/>.</summary>
+    public string FallbackApiKey { get; set; } = string.Empty;
 
     /// <summary>
     /// Предельная длительность ролика в секундах. Лимиты живут здесь, а не на сервисе-загрузчике:

@@ -1,24 +1,41 @@
 /*
-  Экран «Статистика» — сколько сообщений и какой объём перенесён между мессенджерами.
+  Экран «Статистика» — что перенесено между мессенджерами и что бот при этом скачал.
 
-  Данные приходят одним запросом (/api/miniapp/stats): за всё время, по дням, по месяцам
-  и по связкам. Графиков здесь намеренно нет — вопросы у экрана счётные («сколько всего»,
-  «что занимает объём», «какая связка активнее»), и на них отвечают числа и доли, а не
-  кривая. Доли рисуются одним цветом: тип трафика называет подпись рядом, цвет ничего
-  не кодирует.
+  Период выбирается переключателем (сегодня / месяц / год / всё время) и считается на
+  сервере: в БД лежат только дневные строки, и суммировать их SQL-ом дешевле, чем возить
+  их все в браузер ради четырёх вариантов. Смена периода — новый запрос, поэтому
+  переключатель живёт ВНЕ перерисовываемой части: его видно и пока данные грузятся, и
+  когда за период ничего не нашлось, — иначе из пустого дня было бы нечем выбраться.
+
+  Графиков здесь намеренно нет: вопросы у экрана счётные («сколько», «куда», «чем занят
+  объём»), и на них отвечают числа и доли, а не кривая. Полоски долей одноцветные — тип
+  называет подпись рядом, цвет ничего не кодирует.
 */
 
 import { api } from '../api.js';
 import { el, clear, emptyState, button } from '../dom.js';
-import { formatBytes, formatCount, formatDay, formatMonth, plural } from '../format.js';
+import { formatBytes, formatCount, plural } from '../format.js';
 
 const ICON_STATS = ['M5 19V11', 'M12 19V5', 'M19 19v-5', 'M3.5 21.5h17'];
 const ICON_WARN = ['M12 8.5v4.2', 'M12 16.2h0', 'M12 3.6 21 19.2H3Z'];
 
-/** Виды вложений в порядке показа: объём чаще всего съедают видео, поэтому они первыми. */
-const TRAFFIC_KINDS = [
+/** Периоды в порядке возрастания охвата; первый — то, что показывается при открытии. */
+const PERIODS = [
+    { code: 'day', label: 'Сегодня', empty: 'за сегодня' },
+    { code: 'month', label: 'Месяц', empty: 'в этом месяце' },
+    { code: 'year', label: 'Год', empty: 'в этом году' },
+    { code: 'all', label: 'Всё время', empty: 'за всё время' }
+];
+
+/*
+  Виды скачанного в порядке показа: сверху то, что обычно съедает объём. YouTube — это
+  ролики, выкачанные по ссылке функцией «видео из ссылок»; в трафик пересылки они не
+  входят (бот скачал их к себе), поэтому и живут в этой карточке, а не в предыдущей.
+*/
+const DOWNLOAD_KINDS = [
     { key: 'video', label: 'Видео и кружки' },
-    { key: 'photo', label: 'Фото' },
+    { key: 'youtube', label: 'Видео по ссылкам' },
+    { key: 'photo', label: 'Картинки' },
     { key: 'audio', label: 'Аудио и голосовые' },
     { key: 'file', label: 'Файлы' }
 ];
@@ -44,107 +61,67 @@ function meterRow(label, value, share) {
     ]);
 }
 
-function totalsCard(total) {
-    const directions = el('div', { className: 'status' }, [
-        el('span', { className: 'badge badge--max', text: 'MAX' }),
-        el('span', { text: `→ ${formatCount(total.maxToTg)}` }),
-        el('span', { className: 'badge badge--tg', text: 'TG' }),
-        el('span', { text: `→ ${formatCount(total.tgToMax)}` })
-    ]);
-
+/** Сообщения, доставленные в каждый мессенджер. Сторона названа по адресату, а не по источнику. */
+function messagesCard(repost) {
     return el('section', { className: 'card' }, [
-        el('p', { className: 'card__title', text: 'За всё время' }),
+        el('p', { className: 'card__title', text: 'Переслано сообщений' }),
         el('div', { className: 'stat-grid' }, [
-            statTile(formatCount(total.messages), plural(total.messages, 'сообщение', 'сообщения', 'сообщений')),
-            statTile(formatBytes(total.bytes), 'перенесено')
+            statTile(formatCount(repost.toMaxMessages), 'в MAX'),
+            statTile(formatCount(repost.toTgMessages), 'в TG')
         ]),
-        directions
+        el('p', {
+            className: 'card__note',
+            text: `Всего ${formatCount(repost.messages)} `
+                + `${plural(repost.messages, 'сообщение', 'сообщения', 'сообщений')}.`
+        })
     ]);
 }
 
-/** Из чего складывается объём. Текст показываем отдельной строкой — он не вложение. */
-function trafficCard(total) {
-    const rows = TRAFFIC_KINDS
+/** Объём пересылки — текст и вложения, ушедшие в каждую сторону. */
+function trafficCard(repost) {
+    return el('section', { className: 'card' }, [
+        el('p', { className: 'card__title', text: 'Трафик пересылки' }),
+        el('div', { className: 'stat-grid' }, [
+            statTile(formatBytes(repost.toMaxBytes), 'в MAX'),
+            statTile(formatBytes(repost.toTgBytes), 'в TG')
+        ]),
+        el('p', { className: 'card__note', text: `Всего ${formatBytes(repost.bytes)}.` })
+    ]);
+}
+
+/**
+ * Что бот скачал к себе: вложения пересланных сообщений и ролики по ссылкам. Виды без
+ * единой штуки не показываются — пустая строка ничего не сообщает.
+ */
+function downloadsCard(downloads) {
+    const rows = DOWNLOAD_KINDS
         .map((kind) => ({
             label: kind.label,
-            count: total[`${kind.key}Count`],
-            bytes: total[`${kind.key}Bytes`]
+            count: downloads[`${kind.key}Count`],
+            bytes: downloads[`${kind.key}Bytes`]
         }))
         .filter((row) => row.count > 0);
-
-    if (rows.length === 0) {
-        return null;
-    }
 
     const max = Math.max(...rows.map((row) => row.bytes), 1);
 
     return el('section', { className: 'card' }, [
-        el('p', { className: 'card__title', text: 'Из чего складывается объём' }),
+        el('p', { className: 'card__title', text: 'Скачано медиа' }),
+        el('div', { className: 'stat-grid' }, [
+            statTile(formatCount(downloads.count), plural(downloads.count, 'файл', 'файла', 'файлов')),
+            statTile(formatBytes(downloads.bytes), 'объём')
+        ]),
         ...rows.map((row) => meterRow(
             `${row.label} · ${formatCount(row.count)}`,
             formatBytes(row.bytes),
             row.bytes / max
         )),
-        el('p', { className: 'card__note', text: `Текст сообщений: ${formatBytes(total.textBytes)}.` })
+        el('p', {
+            className: 'card__note',
+            text: `Текст: ${formatCount(downloads.textCount)} `
+                + `${plural(downloads.textCount, 'сообщение', 'сообщения', 'сообщений')} · `
+                + `${formatBytes(downloads.textBytes)}. Объём файлов считается один раз — при скачивании.`
+        })
     ]);
-}
-
-/** Периоды с переключателем «Дни / Месяцы». Состояние — локальное, экран не перезагружается. */
-function periodsCard(stats) {
-    const card = el('section', { className: 'card' });
-    let mode = 'days';
-
-    function rows() {
-        const list = mode === 'days' ? stats.days : stats.months;
-        const format = mode === 'days' ? formatDay : formatMonth;
-
-        if (list.length === 0) {
-            return [el('p', { className: 'card__note', text: 'За этот период пересылок не было.' })];
-        }
-
-        return list.map((item) => el('div', { className: 'row' }, [
-            el('div', { className: 'row__text' }, [
-                el('p', { className: 'row__label', text: format(item.period) }),
-                el('p', {
-                    className: 'row__hint',
-                    text: `MAX → TG: ${formatCount(item.maxToTg)} · TG → MAX: ${formatCount(item.tgToMax)}`
-                })
-            ]),
-            el('div', { className: 'row__side' }, [
-                el('p', { className: 'row__label', text: formatCount(item.messages) }),
-                el('p', { className: 'row__hint', text: formatBytes(item.bytes) })
-            ])
-        ]));
-    }
-
-    function switcher() {
-        return el('div', { className: 'segmented segmented--pair' }, [
-            ['days', 'Дни'],
-            ['months', 'Месяцы']
-        ].map(([code, label]) => el('button', {
-            className: 'segmented__item',
-            text: label,
-            attrs: { type: 'button', 'aria-pressed': String(mode === code) },
-            on: {
-                click: () => {
-                    if (mode === code) return;
-                    mode = code;
-                    render();
-                }
-            }
-        })));
-    }
-
-    function render() {
-        clear(card).append(
-            el('p', { className: 'card__title', text: 'По периодам' }),
-            switcher(),
-            ...rows()
-        );
-    }
-
-    render();
-    return card;
 }
 
 function linksCard(links) {
@@ -165,51 +142,83 @@ function linksCard(links) {
 }
 
 export async function renderStats(container, ctx) {
-    clear(container).append(
-        el('div', { className: 'skeleton' }),
-        el('div', { className: 'skeleton' })
-    );
+    let period = PERIODS[0].code;
 
-    let stats;
-    try {
-        stats = await api.stats();
-    } catch (error) {
-        clear(container).append(emptyState({
-            paths: ICON_WARN,
-            title: 'Не удалось загрузить',
-            text: error.message,
-            action: button('Повторить', { onClick: () => ctx.refresh() })
-        }));
-        return;
+    // Номер запроса: переключатель кликают быстрее, чем отвечает сервер, и ответ на
+    // предыдущий период не должен перерисовать экран поверх более свежего.
+    let request = 0;
+
+    const body = el('div', { className: 'stats__body' });
+
+    function switcher() {
+        return el('div', { className: 'segmented segmented--quad' }, PERIODS.map((item) => el('button', {
+            className: 'segmented__item',
+            text: item.label,
+            attrs: { type: 'button', 'aria-pressed': String(period === item.code) },
+            on: {
+                click: () => {
+                    if (period === item.code) return;
+                    period = item.code;
+                    // Перерисовываем и сам переключатель — у нажатой кнопки меняется aria-pressed.
+                    clear(container).append(switcher(), body);
+                    load();
+                }
+            }
+        })));
     }
 
-    if (!stats.linked) {
-        clear(container).append(emptyState({
-            paths: ICON_STATS,
-            title: 'Статистики пока нет',
-            text: 'Она ведётся по паре связанных аккаунтов. Свяжите аккаунты на вкладке «Связки» — '
-                + 'и здесь появятся сообщения и объём.'
-        }));
-        return;
+    async function load() {
+        const ticket = ++request;
+        clear(body).append(el('div', { className: 'skeleton' }), el('div', { className: 'skeleton' }));
+
+        let stats;
+        try {
+            stats = await api.stats(period);
+        } catch (error) {
+            if (ticket !== request) return;
+            clear(body).append(emptyState({
+                paths: ICON_WARN,
+                title: 'Не удалось загрузить',
+                text: error.message,
+                action: button('Повторить', { onClick: () => load() })
+            }));
+            return;
+        }
+
+        if (ticket !== request) return;
+
+        // Аккаунты не связаны — считать нечего вообще, ни за какой период: показываем
+        // приглашение вместо экрана целиком, вместе с переключателем.
+        if (!stats.linked) {
+            clear(container).append(emptyState({
+                paths: ICON_STATS,
+                title: 'Статистики пока нет',
+                text: 'Она ведётся по паре связанных аккаунтов. Свяжите аккаунты на вкладке «Связки» — '
+                    + 'и здесь появятся сообщения и объём.'
+            }));
+            return;
+        }
+
+        const empty = PERIODS.find((item) => item.code === period).empty;
+        if (stats.repost.messages === 0 && stats.downloads.count === 0) {
+            clear(body).append(emptyState({
+                paths: ICON_STATS,
+                title: 'Пусто',
+                text: `Пересылок ${empty} не было. Выберите период пошире — счётчики за месяц, `
+                    + 'год и всё время считаются отдельно.',
+                action: button('Обновить', { onClick: () => load() })
+            }));
+            return;
+        }
+
+        clear(body).append(...[
+            messagesCard(stats.repost),
+            trafficCard(stats.repost),
+            downloadsCard(stats.downloads),
+            linksCard(stats.links)
+        ].filter(Boolean));
     }
 
-    if (stats.total.messages === 0) {
-        clear(container).append(emptyState({
-            paths: ICON_STATS,
-            title: 'Пока нечего показать',
-            text: 'Как только между связанными чатами начнут ходить сообщения, здесь появятся '
-                + 'счётчики за день, месяц и всё время.'
-        }));
-        return;
-    }
-
-    const cards = [
-        totalsCard(stats.total),
-        trafficCard(stats.total),
-        periodsCard(stats),
-        linksCard(stats.links)
-    ];
-
-    // Карточки без данных возвращают null (нет вложений, нет связок) — их просто нет на экране.
-    clear(container).append(...cards.filter(Boolean));
+    clear(container).append(switcher(), body);
+    await load();
 }

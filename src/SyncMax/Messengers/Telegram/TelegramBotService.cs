@@ -5,6 +5,7 @@ using SyncMax.Configuration;
 using SyncMax.Data.Repositories;
 using SyncMax.Models;
 using SyncMax.Services;
+using SyncMax.Services.VideoEmbed;
 using System.Text.Json;
 using Telegram.Bot;
 using Telegram.Bot.Types;
@@ -32,20 +33,22 @@ public sealed class TelegramBotService : BackgroundService
     private readonly ChatLinkingService _chatLinking;
     private readonly SystemCommandService _systemCommands;
     private readonly MessageRelayService _relay;
+    private readonly VideoEmbedRelayService _videoEmbed;
     private readonly TelegramOptions _options;
     private readonly ILogger<TelegramBotService> _logger;
     private string _botId = string.Empty;
 
     public TelegramBotService(
         TelegramApiClient client, LinkingService linking, ChatLinkingService chatLinking,
-        SystemCommandService systemCommands, MessageRelayService relay, IOptions<TelegramOptions> options,
-        ILogger<TelegramBotService> logger)
+        SystemCommandService systemCommands, MessageRelayService relay, VideoEmbedRelayService videoEmbed,
+        IOptions<TelegramOptions> options, ILogger<TelegramBotService> logger)
     {
         _client = client;
         _linking = linking;
         _chatLinking = chatLinking;
         _systemCommands = systemCommands;
         _relay = relay;
+        _videoEmbed = videoEmbed;
         _options = options.Value;
         _logger = logger;
     }
@@ -174,10 +177,22 @@ public sealed class TelegramBotService : BackgroundService
         //Это сообщение лично боту
         if (message.Chat.Type == ChatType.Private)
         {
-            if (message.Text is not { } text)
-                return;
             var chatId = message.Chat.Id.ToString();
-            if (await _systemCommands.TryHandleAsync(MessengerType.Telegram, chatId, text, ct))
+
+            if (message.Text is { } command
+                && await _systemCommands.TryHandleAsync(MessengerType.Telegram, chatId, command, ct))
+                return;
+
+            // Ссылка на YouTube, присланная боту напрямую: видео подставляется в этот же чат
+            // ровно так же, как в связанных (см. VideoEmbedRelayService). Берётся и подпись
+            // медиа-сообщения — ссылку могли прислать вместе с картинкой. Взято в работу —
+            // дальше разбирать нечего: LinkingService ответил бы на такое сообщение справкой.
+            var caption = TelegramFormatting.ToFormattedText(
+                message.Text ?? message.Caption ?? string.Empty, message.Entities ?? message.CaptionEntities);
+            if (_videoEmbed.TryHandleDirectInBackground(MessengerType.Telegram, chatId, caption))
+                return;
+
+            if (message.Text is not { } text)
                 return;
 
             var name = TelegramApiClient.BuildDisplayName(message.From);

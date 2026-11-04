@@ -25,6 +25,7 @@ public sealed class RelayStatsCollector
         var counters = _buckets.GetOrAdd(key, _ => new Counters());
 
         Interlocked.Add(ref counters.Messages, delta.Messages);
+        Interlocked.Add(ref counters.TextCount, delta.TextCount);
         Interlocked.Add(ref counters.TextBytes, delta.TextBytes);
         Interlocked.Add(ref counters.PhotoCount, delta.PhotoCount);
         Interlocked.Add(ref counters.PhotoBytes, delta.PhotoBytes);
@@ -34,6 +35,8 @@ public sealed class RelayStatsCollector
         Interlocked.Add(ref counters.AudioBytes, delta.AudioBytes);
         Interlocked.Add(ref counters.FileCount, delta.FileCount);
         Interlocked.Add(ref counters.FileBytes, delta.FileBytes);
+        Interlocked.Add(ref counters.YoutubeCount, delta.YoutubeCount);
+        Interlocked.Add(ref counters.YoutubeBytes, delta.YoutubeBytes);
     }
 
     /// <summary>
@@ -58,6 +61,7 @@ public sealed class RelayStatsCollector
                 Day = key.Day,
                 Direction = key.Direction.ToCode(),
                 Messages = Interlocked.Exchange(ref counters.Messages, 0),
+                TextCount = Interlocked.Exchange(ref counters.TextCount, 0),
                 TextBytes = Interlocked.Exchange(ref counters.TextBytes, 0),
                 PhotoCount = Interlocked.Exchange(ref counters.PhotoCount, 0),
                 PhotoBytes = Interlocked.Exchange(ref counters.PhotoBytes, 0),
@@ -67,6 +71,8 @@ public sealed class RelayStatsCollector
                 AudioBytes = Interlocked.Exchange(ref counters.AudioBytes, 0),
                 FileCount = Interlocked.Exchange(ref counters.FileCount, 0),
                 FileBytes = Interlocked.Exchange(ref counters.FileBytes, 0),
+                YoutubeCount = Interlocked.Exchange(ref counters.YoutubeCount, 0),
+                YoutubeBytes = Interlocked.Exchange(ref counters.YoutubeBytes, 0),
                 UpdatedAt = now
             };
 
@@ -100,6 +106,7 @@ public sealed class RelayStatsCollector
                 new RelayStatsDelta
                 {
                     Messages = row.Messages,
+                    TextCount = row.TextCount,
                     TextBytes = row.TextBytes,
                     PhotoCount = row.PhotoCount,
                     PhotoBytes = row.PhotoBytes,
@@ -108,7 +115,9 @@ public sealed class RelayStatsCollector
                     AudioCount = row.AudioCount,
                     AudioBytes = row.AudioBytes,
                     FileCount = row.FileCount,
-                    FileBytes = row.FileBytes
+                    FileBytes = row.FileBytes,
+                    YoutubeCount = row.YoutubeCount,
+                    YoutubeBytes = row.YoutubeBytes
                 });
         }
     }
@@ -129,6 +138,7 @@ public sealed class RelayStatsCollector
     private sealed class Counters
     {
         public long Messages;
+        public long TextCount;
         public long TextBytes;
         public long PhotoCount;
         public long PhotoBytes;
@@ -138,5 +148,7 @@ public sealed class RelayStatsCollector
         public long AudioBytes;
         public long FileCount;
         public long FileBytes;
+        public long YoutubeCount;
+        public long YoutubeBytes;
     }
 }
