@@ -187,7 +187,7 @@ public sealed class VideoEmbedRelayService
                 _logger.LogWarning("Видео-функция: видео по ссылке {Url} ({Context}) дошло не во все чаты — подробности выше.",
                     url, context);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Видео-функция: не удалось разослать видео по ссылке {Url}.", url);
 

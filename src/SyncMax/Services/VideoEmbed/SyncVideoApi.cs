@@ -91,7 +91,7 @@ public sealed class SyncVideoApi
                 taskId, url, BaseAddress, limits.MaxDurationSeconds, limits.MaxFileSizeBytes);
             return new SyncVideoTaskCreated(taskId, null);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "sync_video: не удалось поставить задачу для {Url}.", url);
             return new SyncVideoTaskCreated(null, VideoEmbedErrors.ServiceError);
@@ -125,7 +125,7 @@ public sealed class SyncVideoApi
                 status.Status, status.Phase, status.Progress, status.DownloadUrl,
                 status.Error?.Code, status.Error?.Message);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "sync_video: не удалось опросить задачу {TaskId}.", taskId);
             return null;
@@ -168,7 +168,7 @@ public sealed class SyncVideoApi
                 downloadUrl, copied / 1024, started.Elapsed.TotalSeconds);
             return new SyncVideoDownload(path, copied, null);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             TempFiles.TryDelete(path);
             _logger.LogWarning(ex, "sync_video: не удалось скачать результат {Url}.", downloadUrl);
