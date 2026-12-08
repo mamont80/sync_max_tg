@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -20,10 +21,32 @@ public sealed class MaxApiClient : IMessengerApiClient
     /// <summary>Имя HttpClient для скачивания/загрузки медиа (тот же TLS-handler, но без Authorization).</summary>
     public const string MediaHttpClientName = "max-media";
 
-    // Загруженное видео/аудио сервер обрабатывает асинхронно: пока не готово, POST /messages
-    // отдаёт 400. Пробуем несколько раз с паузой.
+    // MAX обрабатывает медиа после загрузки. Для видео даём серверу до минуты между
+    // запросами суммарно и постепенно увеличиваем паузу, переиспользуя токен загрузки.
     private const int SendAttempts = 6;
     private static readonly TimeSpan SendRetryDelay = TimeSpan.FromSeconds(2);
+    private static readonly int[] VideoRetryDelaySeconds = [2, 3, 5, 8, 12, 15, 15];
+
+    private static int GetSendAttempts(bool isVideo) => isVideo ? VideoRetryDelaySeconds.Length + 1 : SendAttempts;
+
+    private static Task WaitBeforeRetryAsync(bool isVideo, int attempt, CancellationToken ct) =>
+        Task.Delay(isVideo ? TimeSpan.FromSeconds(VideoRetryDelaySeconds[attempt - 1]) : SendRetryDelay, ct);
+
+    private static bool IsAttachmentNotReady(string body)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            return json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("code", out var code)
+                && code.ValueKind == JsonValueKind.String
+                && code.GetString() == "attachment.not.ready";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     private readonly HttpClient _http;
     private readonly IHttpClientFactory _httpFactory;
@@ -209,7 +232,7 @@ public sealed class MaxApiClient : IMessengerApiClient
                 var attach = await UploadAsync(maxType, path, fileName, mime, ct);
                 return await SendMessageBodyAsync(chatId, caption, [attach], replyMid, disableLinkPreview: false, ct);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "MAX: не удалось отправить {Kind} как {MaxType}, откат на файл.", att.Kind, maxType);
                 var attach = await UploadAsync("file", att.FilePath, att.FileName ?? Path.GetFileName(att.FilePath), att.MimeType, ct);
@@ -283,7 +306,8 @@ public sealed class MaxApiClient : IMessengerApiClient
         response.EnsureSuccessStatusCode();
         var raw = await response.Content.ReadAsStringAsync(ct);
 
-        if (string.IsNullOrWhiteSpace(raw))
+        // Штатный ответ CDN MAX при загрузке видео и аудио.
+        if (string.IsNullOrWhiteSpace(raw) || raw.Trim() == "<retval>1</retval>")
             return new MaxUploadResult();
 
         try
@@ -332,6 +356,8 @@ public sealed class MaxApiClient : IMessengerApiClient
         };
 
         var url = $"{BaseUrl}/messages?chat_id={chatId}{LinkPreviewQuery(disableLinkPreview)}";
+        var isVideo = attachments?.Any(attachment => attachment.Type == "video") == true;
+        var maxAttempts = GetSendAttempts(isVideo);
         for (var attempt = 1; ; attempt++)
         {
             using var response = await _http.PostAsJsonAsync(url, body, ct);
@@ -343,14 +369,14 @@ public sealed class MaxApiClient : IMessengerApiClient
                     : JsonSerializer.Deserialize<MaxSendMessageResponse>(ok)?.Message?.Body?.Mid;
             }
 
-            // 400 при наличии вложений — вероятно, файл ещё не обработан. Ждём и повторяем.
-            if ((int)response.StatusCode == 400 && attachments is { Count: > 0 } && attempt < SendAttempts)
+            var err = await response.Content.ReadAsStringAsync(ct);
+            if (response.StatusCode == HttpStatusCode.BadRequest && attachments is { Count: > 0 }
+                && attempt < maxAttempts && (!isVideo || IsAttachmentNotReady(err)))
             {
-                await Task.Delay(SendRetryDelay, ct);
+                await WaitBeforeRetryAsync(isVideo, attempt, ct);
                 continue;
             }
 
-            var err = await response.Content.ReadAsStringAsync(ct);
             _logger.LogError("MAX: отправка сообщения не удалась ({Status}): {Body}", response.StatusCode, err);
             response.EnsureSuccessStatusCode();
             return null;
@@ -419,34 +445,36 @@ public sealed class MaxApiClient : IMessengerApiClient
                 Attachments = [attach]
             };
 
-            for (var attempt = 1; attempt <= SendAttempts; attempt++)
+            var isVideo = attach.Type == "video";
+            var maxAttempts = GetSendAttempts(isVideo);
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
                 using var response = await _http.PutAsJsonAsync(url, body, ct);
                 if (!response.IsSuccessStatusCode)
                 {
-                    // 400 — вложение ещё не обработано, ровно как при отправке.
-                    if ((int)response.StatusCode == 400 && attempt < SendAttempts)
+                    var err = await response.Content.ReadAsStringAsync(ct);
+                    if (response.StatusCode == HttpStatusCode.BadRequest && attempt < maxAttempts
+                        && (!isVideo || IsAttachmentNotReady(err)))
                     {
-                        await Task.Delay(SendRetryDelay, ct);
+                        await WaitBeforeRetryAsync(isVideo, attempt, ct);
                         continue;
                     }
 
-                    var err = await response.Content.ReadAsStringAsync(ct);
                     _logger.LogWarning("MAX: не удалось заменить содержимое сообщения {Mid} ({Status}): {Body}",
                         messageId, response.StatusCode, err);
                     return false;
                 }
 
-                if (await HasAttachmentsAsync(messageId, ct))
+                if (await HasAttachmentAsync(messageId, attach.Type, ct))
                     return true;
 
-                if (attempt < SendAttempts)
-                    await Task.Delay(SendRetryDelay, ct);
+                if (attempt < maxAttempts)
+                    await WaitBeforeRetryAsync(isVideo, attempt, ct);
             }
 
             _logger.LogWarning(
                 "MAX: правка сообщения {Mid} принята, но вложение {Kind} за {Attempts} попыток так и не появилось.",
-                messageId, media.Kind, SendAttempts);
+                messageId, media.Kind, maxAttempts);
             return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -457,12 +485,9 @@ public sealed class MaxApiClient : IMessengerApiClient
     }
 
     /// <summary>
-    /// Есть ли у сообщения хоть одно вложение — проверка «правка действительно применилась».
-    /// Намеренно не смотрит на тип и token вложения: нужен только факт, что сообщение перестало
-    /// быть текстовым. Ошибка запроса считается «нет» — лучше отправить видео отдельным
-    /// сообщением, чем оставить в чате вечное «отправляется…».
+    /// Проверяет, что после правки у сообщения появилось вложение ожидаемого типа.
     /// </summary>
-    private async Task<bool> HasAttachmentsAsync(string messageId, CancellationToken ct)
+    private async Task<bool> HasAttachmentAsync(string messageId, string type, CancellationToken ct)
     {
         try
         {
@@ -471,7 +496,7 @@ public sealed class MaxApiClient : IMessengerApiClient
                 ? null
                 : JsonSerializer.Deserialize<MaxMessagesResponse>(raw)?.Messages?.FirstOrDefault();
 
-            return message?.Body?.Attachments is { Count: > 0 };
+            return message?.Body?.Attachments?.Any(attachment => attachment.Type == type) == true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

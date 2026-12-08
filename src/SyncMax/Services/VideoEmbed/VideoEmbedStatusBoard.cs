@@ -162,11 +162,9 @@ public sealed class VideoEmbedStatusBoard
         await _gate.WaitAsync(ct);
         try
         {
-            var delivered = true;
-            foreach (var chat in _chats)
-                delivered &= await PublishToAsync(chat, media, ct);
-
-            return delivered;
+            // Обработка вложения в одном мессенджере не должна задерживать второй.
+            var delivered = await Task.WhenAll(_chats.Select(chat => PublishToAsync(chat, media, ct)));
+            return delivered.All(result => result);
         }
         finally
         {
